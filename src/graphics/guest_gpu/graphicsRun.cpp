@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <unordered_map>
 #include <chrono>
 #include <deque>
@@ -38,6 +39,26 @@
 #include <vector>
 
 namespace Libs::Graphics {
+
+namespace {
+// Deck diagnostics: KYTY_DECK_WATCH_ADDR=<hex address> logs every command-processor write (WRITE_DATA,
+// RELEASE_MEM labels, DMA_DATA) whose range covers the 8 bytes at that address, with the queue and value.
+uint64_t DeckWatchAddress() {
+	static const uint64_t address = [] {
+		const char* v = std::getenv("KYTY_DECK_WATCH_ADDR");
+		return v != nullptr ? std::strtoull(v, nullptr, 16) : 0ull;
+	}();
+	return address;
+}
+void DeckWatch(const char* what, uint32_t queue, uint64_t begin, uint64_t size, uint64_t value) {
+	const auto watch = DeckWatchAddress();
+	if (watch == 0u || begin >= watch + 8u || begin + size <= watch) return;
+	std::fprintf(stderr, "[t=%.1fs] deck watch: %s queue 0x%x writes [0x%016llx, +%llu) value 0x%llx\n",
+	             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), what,
+	             queue, static_cast<unsigned long long>(begin), static_cast<unsigned long long>(size),
+	             static_cast<unsigned long long>(value));
+}
+} // namespace
 
 static thread_local Pm4Execution* g_current_execution = nullptr;
 static thread_local GuestGpu*     g_gpu_state         = nullptr;
@@ -386,6 +407,8 @@ void CommandProcessor::WriteData(uint32_t* dst, const uint32_t* src, uint32_t dw
 		return;
 	}
 
+	DeckWatch("WRITE_DATA", static_cast<unsigned>(m_interrupt_event_id), reinterpret_cast<uint64_t>(dst),
+	          write_one_address ? 4u : uint64_t {dw_num} * 4u, src[0]);
 	// Completion labels can be reused immediately; memcpy may write a destination twice.
 	auto* output = static_cast<volatile uint32_t*>(dst);
 	for (uint32_t i = 0; i < dw_num; i++) {
@@ -436,6 +459,8 @@ void CommandProcessor::DmaData(uint8_t dst_sel, uint64_t dst_address_or_offset, 
 	if (num_bytes == 0 || static_cast<uint32_t>(dst_address_or_offset) == 0x3022cu) {
 		return;
 	}
+	DeckWatch("DMA_DATA", static_cast<unsigned>(m_interrupt_event_id), dst_address_or_offset, num_bytes,
+	          src_address_or_offset_or_immediate);
 	// The BC-250 native path already performed this transfer with its DCB or ACB.
 	if (IsAsyncComputeQueue() ? NativeGpu::NativeAsyncCompute() : NativeGpu::PrimaryRendering()) {
 		return;
@@ -1158,6 +1183,11 @@ void CommandProcessor::ReleaseMem(uint32_t data_sel, uint32_t interrupt_selector
 	// downloads GPU-written bytes under the label before the store.
 	const auto write_label = [this, address](const void* value, uint64_t size) {
 		const auto vaddr   = reinterpret_cast<uint64_t>(address);
+		{
+			uint64_t shown = 0;
+			std::memcpy(&shown, value, std::min<uint64_t>(size, sizeof(shown)));
+			DeckWatch("RELEASE_MEM", static_cast<unsigned>(m_interrupt_event_id), vaddr, size, shown);
+		}
 		auto&      buffers = m_renderer.GetBufferCache();
 		if (!GuestRange {vaddr, size}.Valid() || !buffers.IsRegionGpuModified(vaddr, size) ||
 		    buffers.HasGpuDirtyBytes(vaddr, size) ||

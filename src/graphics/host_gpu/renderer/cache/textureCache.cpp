@@ -2047,12 +2047,28 @@ void TextureCache::RunGarbageCollector() {
 		constexpr double MiB         = 1024.0 * 1024.0;
 		uint64_t         image_bytes = 0;
 		size_t           image_count = 0;
+		uint64_t         host_bytes  = 0; // what VMA allocated for them
+		uint64_t         heap_bytes  = 0; // of that, images resident heaps reference
+		size_t           heap_count  = 0;
 		m_slot_images.ForEach([&](ImageId, const Image& image) {
 			if (image.registered) {
 				image_bytes += image.AccountedSize();
 				image_count++;
+				uint64_t host = 0;
+				if (image.backing.allocation != nullptr) {
+					VmaAllocationInfo info {};
+					vmaGetAllocationInfo(m_graphics.allocator, image.backing.allocation, &info);
+					host = info.size;
+				}
+				host_bytes += host;
+				if (image.heap_refs.load(std::memory_order_relaxed) != 0u) {
+					heap_bytes += host;
+					heap_count++;
+				}
 			}
 		});
+		std::fprintf(stderr, "deck image host: allocated=%.0f MiB, held by heaps=%.0f MiB (%zu images)\n",
+		             static_cast<double>(host_bytes) / MiB, static_cast<double>(heap_bytes) / MiB, heap_count);
 		size_t         buffer_count = 0;
 		const uint64_t buffer_bytes = m_buffer_cache.DebugBufferBytes(&buffer_count);
 		std::fprintf(stderr,

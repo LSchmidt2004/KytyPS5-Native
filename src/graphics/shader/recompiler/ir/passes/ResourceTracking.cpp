@@ -3264,6 +3264,44 @@ private:
 		return UINT32_MAX;
 	}
 
+	// Deck diagnostics: KYTY_DECK_TRACE_SAMPLER_KEY=1 prints the IR that builds the table key of a
+	// sampler no bound rule accepted, so the missing rule can be written against real shaders.
+	void TraceRejectedSamplerKey(Value key, const DescriptorSource& table, uint32_t stride, uint32_t offset,
+	                             uint32_t immediate) const {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_DECK_TRACE_SAMPLER_KEY");
+			return v != nullptr && v[0] != '\0' && v[0] != '0';
+		}();
+		if (!on) return;
+		fmt::print(stderr,
+		           "deck sampler key rejected: hash=0x{:016x} stage={} table_words={} stride={} offset={} "
+		           "immediate={}\n",
+		           m_program.shader_hash, StageName(m_program.stage), table.dword_count, stride, offset, immediate);
+		const auto dump = [&](auto&& self, Value value, unsigned depth) -> void {
+			value             = value.Resolve();
+			const auto indent = std::string(2u * depth + 2u, ' ');
+			if (value.IsImmediate()) {
+				if (value.GetType() == Type::U32)
+					fmt::print(stderr, "{}imm {:#x}\n", indent, value.U32());
+				else
+					fmt::print(stderr, "{}imm (type {})\n", indent, static_cast<unsigned>(value.GetType()));
+				return;
+			}
+			const auto* inst = value.TryInstruction();
+			if (inst == nullptr) {
+				fmt::print(stderr, "{}<no instruction, type {}>\n", indent, static_cast<unsigned>(value.GetType()));
+				return;
+			}
+			fmt::print(stderr, "{}{} (type {}, {} args){}\n", indent, ValueOpcodeName(inst->GetOpcode()),
+			           static_cast<unsigned>(value.GetType()), inst->NumArgs(),
+			           ValidateRuntimeValue(m_program, value) ? " runtime" : "");
+			if (depth >= 7u) return;
+			for (size_t i = 0; i < inst->NumArgs() && i < 4; ++i)
+				self(self, inst->Arg(i), depth + 1u);
+		};
+		dump(dump, key, 0u);
+	}
+
 	bool TryMakeTableDescriptor(Inst& handle, const DescriptorSource& descriptor,
 	                            IndirectDescriptorPlan& plan) {
 		const bool sampler = handle.GetOpcode() == ValueOpcode::GetSamplerResource;
@@ -3387,6 +3425,7 @@ private:
 		} else {
 			// Keep the GPU selector and descriptor reads, and preserve the proven scalar
 			// offset domain within the bounded image table.
+			if (sampler) TraceRejectedSamplerKey(key, table_source, table_stride, table_offset, table_immediate);
 			if (sampler || plan.split_offsets) return false;
 			bool shared_selector = false;
 			if (!plan.table_indexed) {

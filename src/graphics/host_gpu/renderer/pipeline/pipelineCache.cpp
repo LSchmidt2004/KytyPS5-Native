@@ -29,6 +29,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <limits>
@@ -434,6 +435,35 @@ const ShaderModule* PipelineCache::GetProgram(const ShaderParams& params, InputI
 	}
 	auto* current = entry == m_program_cache.end() ? &source : entry->second.call_source.get();
 	ShaderRecompiler::TranslateResult translated;
+	// Deck diagnostics: KYTY_DECK_LOG_TRANSLATION=<ms> logs each translation's start and, when it takes
+	// at least <ms>, its duration, so a queue held by a slow translation names the shader.
+	static const long translation_log_ms = [] {
+		const char* v = std::getenv("KYTY_DECK_LOG_TRANSLATION");
+		return v != nullptr ? std::strtol(v, nullptr, 10) : -1L;
+	}();
+	const auto translation_start = std::chrono::steady_clock::now();
+	if (translation_log_ms >= 0) {
+		std::fprintf(stderr, "[t=%.1fs] deck translate start: %s 0x%016llx\n",
+		             std::chrono::duration<double>(translation_start.time_since_epoch()).count(),
+		             ShaderRecompiler::StageName(options.stage), static_cast<unsigned long long>(params.hash));
+	}
+	struct TranslationTimer {
+		std::chrono::steady_clock::time_point start;
+		ShaderType                            stage;
+		uint64_t                              hash;
+		long                                  threshold;
+		~TranslationTimer() {
+			if (threshold < 0) return;
+			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+			                    std::chrono::steady_clock::now() - start)
+			                    .count();
+			if (ms >= threshold) {
+				std::fprintf(stderr, "deck translate slow: %s 0x%016llx took %lld ms\n",
+				             ShaderRecompiler::StageName(stage), static_cast<unsigned long long>(hash),
+				             static_cast<long long>(ms));
+			}
+		}
+	} translation_timer {translation_start, options.stage, params.hash, translation_log_ms};
 	if (current != nullptr) {
 		if (!current->calls.empty()) {
 			if (entry == m_program_cache.end()) ShaderRecompiler::RefreshShaderSource(*current, runtime);

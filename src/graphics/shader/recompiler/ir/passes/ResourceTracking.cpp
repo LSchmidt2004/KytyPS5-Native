@@ -4371,6 +4371,22 @@ private:
 					return;
 				}
 				source = buffer != BufferAccess::Read ? CarriedBufferSource(*handle) : UINT32_MAX;
+				// Deck stopgap (lossy): an atomic on a GPU-selected buffer in a compute shader becomes a
+				// no-op returning 0, so the game can go on (GTA VI 0x1b40c4c36dea3c5d, BufferAtomicIAdd32).
+				// Whatever the counter drives is wrong. KYTY_DECK_DROP_SELECTED_ATOMICS=0 restores the error.
+				static const bool drop_atomics = [] {
+					const char* v = std::getenv("KYTY_DECK_DROP_SELECTED_ATOMICS");
+					return v == nullptr || v[0] != '0';
+				}();
+				if (source == UINT32_MAX && drop_atomics && buffer == BufferAccess::Atomic &&
+				    m_program.stage == ShaderType::Compute) {
+					fmt::print(stderr,
+					           "!!! DECK LOSSY ATOMIC DROP !!! hash=0x{:016x} pc=0x{:08x} op={}: GPU-selected "
+					           "buffer atomic replaced by 0; results that depend on it are wrong\n",
+					           m_program.shader_hash, flags.pc, ValueOpcodeName(op));
+					inst.ReplaceUsesWith(Value(0u));
+					return;
+				}
 				if (source == UINT32_MAX) {
 					Fail(flags.pc,
 					     fmt::format("buffer descriptor is not a valid runtime value; GPU-selected access "

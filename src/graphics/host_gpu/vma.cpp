@@ -100,6 +100,17 @@ bool GraphicContext::CreateAllocator() {
 		info.preferredLargeHeapBlockSize = 32ull << 20u;
 	}
 
+	// Deck: freed textures left 256 MiB blocks mostly empty and still held (VMA returns a block only
+	// once it is empty), so streaming games ran out of the 8 GiB GTT with gigabytes in no allocation.
+	// Smaller blocks return memory sooner. KYTY_DECK_VMA_BLOCK_MB=<MiB> sets it; 0 keeps VMA's default.
+	{
+		const char* v  = std::getenv("KYTY_DECK_VMA_BLOCK_MB");
+		const int   mb = v != nullptr ? std::atoi(v) : 32;
+		if (mb > 0 && info.preferredLargeHeapBlockSize == 0) {
+			info.preferredLargeHeapBlockSize = static_cast<VkDeviceSize>(mb) << 20u;
+		}
+	}
+
 	const auto result = static_cast<vk::Result>(vmaCreateAllocator(&info, &allocator));
 	if (result != vk::Result::eSuccess) {
 		LOGF("vmaCreateAllocator failed: %s\n", vk::to_string(result).c_str());

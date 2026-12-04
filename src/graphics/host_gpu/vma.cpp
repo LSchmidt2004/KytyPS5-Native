@@ -20,9 +20,59 @@
 #include "graphics/host_gpu/graphicContext.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
 
 namespace Libs::Graphics {
+
+namespace {
+
+// Deck diagnostics: KYTY_DECK_VMA_LOG=<seconds> prints VMA's per-heap usage and budget and its
+// allocations per memory type from a thread of its own, so the report keeps coming while frames
+// stall (the texture collector's report only runs once per finished frame).
+void StartDeckMemoryReporter(VmaAllocator allocator, const vk::PhysicalDeviceMemoryProperties& properties) {
+	const char* v = std::getenv("KYTY_DECK_VMA_LOG");
+	if (v == nullptr || v[0] == '\0' || v[0] == '0') {
+		return;
+	}
+	const int seconds = std::max(1, std::atoi(v));
+	std::thread([allocator, properties, seconds] {
+		constexpr double MiB = 1024.0 * 1024.0;
+		for (;;) {
+			std::this_thread::sleep_for(std::chrono::seconds(seconds));
+			VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+			vmaGetHeapBudgets(allocator, budgets);
+			VmaTotalStatistics stats {};
+			vmaCalculateStatistics(allocator, &stats);
+			std::string line = "deck vma:";
+			for (uint32_t h = 0; h < properties.memoryHeapCount; h++) {
+				line += fmt::format(" heap{}{}: usage={:.0f} budget={:.0f} blocks={:.0f} allocs={:.0f} MiB ({}) |", h,
+				                    (properties.memoryHeaps[h].flags & vk::MemoryHeapFlagBits::eDeviceLocal) ? "(local)" : "",
+				                    static_cast<double>(budgets[h].usage) / MiB,
+				                    static_cast<double>(budgets[h].budget) / MiB,
+				                    static_cast<double>(budgets[h].statistics.blockBytes) / MiB,
+				                    static_cast<double>(budgets[h].statistics.allocationBytes) / MiB,
+				                    budgets[h].statistics.allocationCount);
+			}
+			for (uint32_t t = 0; t < properties.memoryTypeCount; t++) {
+				const auto& st = stats.memoryType[t].statistics;
+				if (st.blockBytes == 0) continue;
+				line += fmt::format(" type{}(heap{},flags={:#x}): blocks={:.0f} allocs={:.0f} MiB ({})", t,
+				                    properties.memoryTypes[t].heapIndex,
+				                    static_cast<uint32_t>(properties.memoryTypes[t].propertyFlags),
+				                    static_cast<double>(st.blockBytes) / MiB,
+				                    static_cast<double>(st.allocationBytes) / MiB, st.allocationCount);
+			}
+			std::fprintf(stderr, "%s\n", line.c_str());
+		}
+	}).detach();
+}
+
+} // namespace
 
 bool GraphicContext::CreateAllocator() {
 	KYTY_PROFILER_FUNCTION();
@@ -55,6 +105,7 @@ bool GraphicContext::CreateAllocator() {
 		LOGF("vmaCreateAllocator failed: %s\n", vk::to_string(result).c_str());
 		return false;
 	}
+	StartDeckMemoryReporter(allocator, physical_device_memory_properties);
 	return true;
 }
 

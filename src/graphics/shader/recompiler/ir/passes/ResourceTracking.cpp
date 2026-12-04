@@ -4055,8 +4055,18 @@ private:
 						m_indirect_descriptors.push_back(std::move(plan));
 					}
 				};
+				// Deck: adjusted samples (ImageSampleFlagAdjust) also get indirect sampler planning.
+				// Their only difference is reserved DWORD3 bits the shader ORs in, which a sampler read
+				// from a table never carries. GTA VI's pixel shader 0x4937508ca7e6a749 reads such a
+				// sampler from a table and otherwise fails translation. KYTY_DECK_ADJUSTED_SAMPLERS=0
+				// restores upstream behaviour.
+				static const bool plan_adjusted_samplers = [] {
+					const char* v = std::getenv("KYTY_DECK_ADJUSTED_SAMPLERS");
+					return v == nullptr || v[0] != '0';
+				}();
 				if (inst.GetOpcode() == ValueOpcode::ImageSampleRaw &&
-				    (memory.image_sample_flags & Decoder::ImageSampleFlagAdjust) == 0u) {
+				    ((memory.image_sample_flags & Decoder::ImageSampleFlagAdjust) == 0u ||
+				     plan_adjusted_samplers)) {
 					plan_handle(inst.Arg(1), 4u, memory.sampler * 4u, true);
 				}
 				plan_handle(inst.Arg(0), IndirectBufferAccess(inst) ? 4u : 8u,

@@ -813,7 +813,8 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 			static thread_local const uint32_t* last_suspend = nullptr;
 			if (log_suspend && packet != last_suspend) {
 				last_suspend = packet;
-				LOGF("CP suspended: queue 0x%x op=0x%02" PRIx32 " r=0x%02" PRIx32 " at 0x%016" PRIx64
+				// Deck: to stderr, so the report reaches the run log while LOGF output is silent.
+				std::fprintf(stderr, "CP suspended: queue 0x%x op=0x%02" PRIx32 " r=0x%02" PRIx32 " at 0x%016" PRIx64
 				     " dw %" PRIu32 "/%" PRIu32 ": %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %08" PRIx32
 				     " %08" PRIx32 "\n",
 				     static_cast<unsigned>(m_interrupt_event_id), opcode, KYTY_PM4_R(packet_header), reinterpret_cast<uint64_t>(packet),

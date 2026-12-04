@@ -27,6 +27,8 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <unordered_map>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -810,9 +812,20 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 				const char* v = std::getenv("KYTY_LOG_CP_SUSPEND");
 				return v != nullptr && v[0] == '1';
 			}();
-			static thread_local const uint32_t* last_suspend = nullptr;
-			if (log_suspend && packet != last_suspend) {
-				last_suspend = packet;
+			// Deck: also repeated every 2 s while a queue stays on the same packet, with a timestamp, so
+			// the end of the log shows what each queue is stuck on now.
+			struct LastSuspend {
+				const uint32_t*                       packet = nullptr;
+				std::chrono::steady_clock::time_point when {};
+			};
+			static thread_local std::unordered_map<unsigned, LastSuspend> last_suspend;
+			const auto now   = std::chrono::steady_clock::now();
+			auto&      last  = last_suspend[static_cast<unsigned>(m_interrupt_event_id)];
+			const bool again = packet == last.packet && now - last.when >= std::chrono::seconds(2);
+			if (log_suspend && (packet != last.packet || again)) {
+				last = {packet, now};
+				std::fprintf(stderr, "[t=%.1fs%s] ",
+				             std::chrono::duration<double>(now.time_since_epoch()).count(), again ? " still" : "");
 				// Deck: to stderr, so the report reaches the run log while LOGF output is silent.
 				std::fprintf(stderr, "CP suspended: queue 0x%x op=0x%02" PRIx32 " r=0x%02" PRIx32 " at 0x%016" PRIx64
 				     " dw %" PRIu32 "/%" PRIu32 ": %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %08" PRIx32

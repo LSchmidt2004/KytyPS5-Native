@@ -4373,8 +4373,14 @@ private:
 				source = buffer != BufferAccess::Read ? CarriedBufferSource(*handle) : UINT32_MAX;
 				if (source == UINT32_MAX) {
 					Fail(flags.pc,
-					     "buffer descriptor is not a valid runtime value; GPU-selected access "
-					     "requires a scalar, raw 8/16-bit, raw DWORD x1/x2/x3/x4, or formatted X load");
+					     fmt::format("buffer descriptor is not a valid runtime value; GPU-selected access "
+					                 "requires a scalar, raw 8/16-bit, raw DWORD x1/x2/x3/x4, or formatted X load "
+					                 "(this access: op={} kind={} typed={} formatted={} bits={} dwords={} "
+					                 "components={} idxen={} offen={} offset={} format={}/{})",
+					                 ValueOpcodeName(op), static_cast<unsigned>(memory.kind), memory.typed,
+					                 memory.formatted, memory.data_bits, memory.data_dwords, memory.component_count,
+					                 memory.idxen, memory.offen, memory.offset, memory.data_format,
+					                 memory.number_format));
 				}
 			}
 			resource = AddBuffer(source, memory, op, flags.pc);

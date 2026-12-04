@@ -155,6 +155,34 @@ public:
 			return false;
 		}
 #endif
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+		// Deck: zero whole pages by punching them out of the memfd instead of writing zeros. They read as
+		// zero either way, but memset commits every page: GTA VI allocates ~12.4 GB of direct memory at
+		// startup and this filled the Deck's RAM in about 20 s. Partial pages at the edges are still
+		// cleared with memset. KYTY_DECK_ZERO_PUNCH=0 restores memset for the whole range.
+		static const bool punch = [] {
+			const char* v = std::getenv("KYTY_DECK_ZERO_PUNCH");
+			return v == nullptr || v[0] != '0';
+		}();
+		if (punch && m_fd >= 0
+#if KYTY_GEM_BACKING_SUPPORTED
+		    && m_gem == nullptr
+#endif
+		) {
+			constexpr uint64_t page  = 4096u;
+			const uint64_t     first = (backing_offset + page - 1u) & ~(page - 1u);
+			const uint64_t     last  = (backing_offset + size) & ~(page - 1u);
+			if (first < last && fallocate(m_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+			                              static_cast<off_t>(first), static_cast<off_t>(last - first)) == 0) {
+				std::memset(m_backing_base + backing_offset, 0, first - backing_offset);
+				std::memset(m_backing_base + last, 0, backing_offset + size - last);
+#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
+				g_test_backing_bytes_zeroed += size;
+#endif
+				return true;
+			}
+		}
+#endif
 		std::memset(m_backing_base + backing_offset, 0, size);
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 		g_test_backing_bytes_zeroed += size;

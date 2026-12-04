@@ -799,6 +799,18 @@ bool BufferCache::IsRegionCpuModified(uint64_t vaddr, uint64_t size) {
 	return m_memory_tracker.IsRegionCpuModified(vaddr, size);
 }
 
+uint64_t BufferCache::DebugBufferBytes(size_t* count) const {
+	uint64_t bytes = 0;
+	for (const auto& [vaddr, id]: m_buffers) {
+		(void)vaddr;
+		bytes += m_slot_buffers[id].Size();
+	}
+	if (count != nullptr) {
+		*count = m_buffers.size();
+	}
+	return bytes;
+}
+
 void BufferCache::RunGarbageCollector() {
 	const auto tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {

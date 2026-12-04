@@ -1,4 +1,6 @@
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include <cstdlib>
+#include <cstdio>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -2026,6 +2028,35 @@ void TextureCache::RunGarbageCollector() {
 	const uint64_t   tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
+	}
+	// Deck diagnostics: KYTY_DECK_GPU_MEM_LOG=1 reports every 300 collector ticks how device memory
+	// splits between cached images and buffers, against the collectors' thresholds.
+	static const bool mem_log = [] {
+		const char* v = std::getenv("KYTY_DECK_GPU_MEM_LOG");
+		return v != nullptr && v[0] != '\0' && v[0] != '0';
+	}();
+	if (mem_log && tick % 300u == 0u) {
+		constexpr double MiB         = 1024.0 * 1024.0;
+		uint64_t         image_bytes = 0;
+		size_t           image_count = 0;
+		m_slot_images.ForEach([&](ImageId, const Image& image) {
+			if (image.registered) {
+				image_bytes += image.AccountedSize();
+				image_count++;
+			}
+		});
+		size_t         buffer_count = 0;
+		const uint64_t buffer_bytes = m_buffer_cache.DebugBufferBytes(&buffer_count);
+		std::fprintf(stderr,
+		             "deck gpu mem: tick=%" PRIu64 " device=%.0f MiB images=%.0f MiB (%zu) buffers=%.0f MiB (%zu) "
+		             "image gc trigger/pressure/critical=%.0f/%.0f/%.0f MiB buffer gc trigger/critical=%.0f/%.0f MiB\n",
+		             tick, static_cast<double>(m_graphics.GetDeviceMemoryUsage()) / MiB,
+		             static_cast<double>(image_bytes) / MiB, image_count, static_cast<double>(buffer_bytes) / MiB,
+		             buffer_count, static_cast<double>(m_trigger_gc_memory) / MiB,
+		             static_cast<double>(m_pressure_gc_memory) / MiB, static_cast<double>(m_critical_gc_memory) / MiB,
+		             static_cast<double>(m_buffer_cache.DebugTriggerGc()) / MiB,
+		             static_cast<double>(m_buffer_cache.DebugCriticalGc()) / MiB);
+		m_graphics.LogMemoryBudget();
 	}
 	if (m_total_used_memory < m_trigger_gc_memory) {
 		return;

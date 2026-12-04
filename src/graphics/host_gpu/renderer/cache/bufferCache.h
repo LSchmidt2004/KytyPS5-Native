@@ -96,6 +96,10 @@ public:
 	// Queue after the range's state change becomes visible, or a drain could consume it first.
 	void               QueueBdaSync(uint64_t vaddr, uint64_t size);
 	void               RunGarbageCollector();
+	// Deck diagnostics (KYTY_DECK_GPU_MEM_LOG): bytes and count of live cache buffers, and the GC thresholds.
+	[[nodiscard]] uint64_t DebugBufferBytes(size_t* count) const;
+	[[nodiscard]] uint64_t DebugTriggerGc() const noexcept { return m_trigger_gc_memory; }
+	[[nodiscard]] uint64_t DebugCriticalGc() const noexcept { return m_critical_gc_memory; }
 
 private:
 	// BC-250 native primary mode: a natively rendered image source copied on the GPU from the native

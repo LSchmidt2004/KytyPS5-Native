@@ -350,7 +350,10 @@ inline constexpr uint32_t ImageBindingCount           = 50u;
 // Resident image heaps share one sampled-image array at binding 0 of this set. A heap slot
 // word is kind << ImageHeapKindShift | element; element 0 is the null descriptor.
 inline constexpr uint32_t ImageHeapSet                = 1u;
-inline constexpr uint32_t ImageHeapCapacity           = 65536u;
+// Deck: 262,144 (was 65,536). GTA VI's image tables exceed 65,536 resident entries during its world load.
+// Elements must stay below 1 << ImageHeapKindShift; the device limits are checked at startup.
+inline constexpr uint32_t ImageHeapCapacity           = 262144u;
+static_assert(ImageHeapCapacity <= (1u << 20u), "heap elements must fit below the slot kind bits");
 inline constexpr uint32_t ImageHeapKindShift          = 20u;
 
 enum class DescriptorBindingKind : uint32_t {

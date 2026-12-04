@@ -806,6 +806,24 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 					std::printf("  [rsp+0x%03x] %016" PRIx64 "\n", i * 8, v);
 				}
 			}
+			// Code around the first main-module values on the stack (likely return addresses): 256 bytes
+			// before and 32 after each, so the caller's checks before the faulting call can be disassembled.
+			int dumped = 0;
+			for (int i = 0; i < slots && dumped < 4; i++) {
+				const uint64_t v = stack[i];
+				if (main_base == 0 || v < main_base + 256 || v >= main_base + main_size ||
+				    !IsReadableRange(v - 256, 288)) {
+					continue;
+				}
+				dumped++;
+				const auto* code = reinterpret_cast<const uint8_t*>(v - 256);
+				std::printf("code before main+0x%" PRIx64 " (from main+0x%" PRIx64 ", 288 bytes):", v - main_base,
+				            v - 256 - main_base);
+				for (int b = 0; b < 288; b++) {
+					std::printf("%s%02x", (b % 32 == 0) ? "\n " : " ", code[b]);
+				}
+				std::printf("\n");
+			}
 		}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 		// Host frames as module+offset, so a crash in emulator code can be symbolized afterwards

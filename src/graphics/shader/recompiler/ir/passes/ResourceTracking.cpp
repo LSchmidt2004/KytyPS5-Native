@@ -3425,8 +3425,17 @@ private:
 		} else {
 			// Keep the GPU selector and descriptor reads, and preserve the proven scalar
 			// offset domain within the bounded image table.
-			if (sampler) TraceRejectedSamplerKey(key, table_source, table_stride, table_offset, table_immediate);
-			if (sampler || plan.split_offsets) return false;
+			// Deck: a sampler selected from a 4-dword table by an otherwise unbounded key (GTA VI's
+			// per-object material index) takes the same path as images: the GPU keeps its selector and
+			// materialization enumerates the table's rows up to the table buffer's own size, which
+			// covers every key a read can reach. KYTY_DECK_SAMPLER_TABLES=0 restores upstream behaviour.
+			static const bool sampler_tables = [] {
+				const char* v = std::getenv("KYTY_DECK_SAMPLER_TABLES");
+				return v == nullptr || v[0] != '0';
+			}();
+			const bool reject_sampler = sampler && (!sampler_tables || table_source.dword_count != 4u);
+			if (reject_sampler) TraceRejectedSamplerKey(key, table_source, table_stride, table_offset, table_immediate);
+			if (reject_sampler || plan.split_offsets) return false;
 			bool shared_selector = false;
 			if (!plan.table_indexed) {
 				for (const auto& owner: m_indirect_descriptors) {

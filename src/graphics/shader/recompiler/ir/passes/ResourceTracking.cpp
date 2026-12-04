@@ -4378,13 +4378,20 @@ private:
 					const char* v = std::getenv("KYTY_DECK_DROP_SELECTED_ATOMICS");
 					return v == nullptr || v[0] != '0';
 				}();
-				if (source == UINT32_MAX && drop_atomics && buffer == BufferAccess::Atomic &&
+				// Stores of the same append pattern (an atomic picks the slot, a store fills it) are dropped too.
+				if (source == UINT32_MAX && drop_atomics &&
+				    (buffer == BufferAccess::Atomic || buffer == BufferAccess::Write) &&
 				    m_program.stage == ShaderType::Compute) {
 					fmt::print(stderr,
 					           "!!! DECK LOSSY ATOMIC DROP !!! hash=0x{:016x} pc=0x{:08x} op={}: GPU-selected "
-					           "buffer atomic replaced by 0; results that depend on it are wrong\n",
-					           m_program.shader_hash, flags.pc, ValueOpcodeName(op));
-					inst.ReplaceUsesWith(Value(0u));
+					           "buffer {} dropped; results that depend on it are wrong\n",
+					           m_program.shader_hash, flags.pc, ValueOpcodeName(op),
+					           buffer == BufferAccess::Atomic ? "atomic (returns 0)" : "store");
+					if (buffer == BufferAccess::Atomic) {
+						inst.ReplaceUsesWith(Value(0u));
+					} else {
+						inst.Invalidate();
+					}
 					return;
 				}
 				if (source == UINT32_MAX) {

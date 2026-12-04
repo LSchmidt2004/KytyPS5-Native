@@ -782,13 +782,30 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			}
 			std::printf("\n");
 		}
-		if (IsReadableRange(info->rsp, 32 * sizeof(uint64_t))) {
-			const auto* stack = reinterpret_cast<const uint64_t*>(info->rsp);
-			std::printf("stack:");
-			for (int i = 0; i < 32; i++) {
-				std::printf("%s %016" PRIx64, (i % 4 == 0) ? "\n " : "", stack[i]);
+		// The stack dump covers as much of the top 64 slots as is readable: a fault near the top of a
+		// thread's stack (a shallow call chain) used to print nothing. Values inside the main module
+		// are marked with their module offset, which locates return addresses in eboot.bin.
+		{
+			const uint64_t main_base = (g_tls_main_program != nullptr) ? g_tls_main_program->base_vaddr : 0;
+			const uint64_t main_size = (g_tls_main_program != nullptr) ? g_tls_main_program->base_size_aligned : 0;
+			if (main_base != 0) {
+				std::printf("main module: base=%016" PRIx64 " size=%016" PRIx64 " pc=main+0x%" PRIx64 "\n", main_base,
+				            main_size, info->exception_address - main_base);
 			}
-			std::printf("\n");
+			int slots = 64;
+			while (slots > 0 && !IsReadableRange(info->rsp, static_cast<uint64_t>(slots) * sizeof(uint64_t))) {
+				slots--;
+			}
+			const auto* stack = reinterpret_cast<const uint64_t*>(info->rsp);
+			std::printf("stack (%d readable slots from rsp):\n", slots);
+			for (int i = 0; i < slots; i++) {
+				const uint64_t v = stack[i];
+				if (main_base != 0 && v >= main_base && v < main_base + main_size) {
+					std::printf("  [rsp+0x%03x] %016" PRIx64 "  main+0x%" PRIx64 "\n", i * 8, v, v - main_base);
+				} else {
+					std::printf("  [rsp+0x%03x] %016" PRIx64 "\n", i * 8, v);
+				}
+			}
 		}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
 		// Host frames as module+offset, so a crash in emulator code can be symbolized afterwards

@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 
@@ -2035,7 +2036,14 @@ void TextureCache::RunGarbageCollector() {
 		const char* v = std::getenv("KYTY_DECK_GPU_MEM_LOG");
 		return v != nullptr && v[0] != '\0' && v[0] != '0';
 	}();
-	if (mem_log && tick % 300u == 0u) {
+	const auto now = std::chrono::steady_clock::now();
+	if (m_deck_last_gc.time_since_epoch().count() != 0) {
+		const double ms = std::chrono::duration<double, std::milli>(now - m_deck_last_gc).count();
+		m_deck_frame_ms = m_deck_frame_ms * 0.75 + std::min(ms, 10000.0) * 0.25;
+	}
+	m_deck_last_gc = now;
+	if (mem_log && (tick % 300u == 0u || now - m_deck_last_report >= std::chrono::seconds(2))) {
+		m_deck_last_report = now;
 		constexpr double MiB         = 1024.0 * 1024.0;
 		uint64_t         image_bytes = 0;
 		size_t           image_count = 0;
@@ -2056,6 +2064,9 @@ void TextureCache::RunGarbageCollector() {
 		             static_cast<double>(m_pressure_gc_memory) / MiB, static_cast<double>(m_critical_gc_memory) / MiB,
 		             static_cast<double>(m_buffer_cache.DebugTriggerGc()) / MiB,
 		             static_cast<double>(m_buffer_cache.DebugCriticalGc()) / MiB);
+		std::fprintf(stderr, "deck texture gc: frame=%.0f ms freed=%" PRIu64 " kept(heap)=%" PRIu64
+		             " kept(download)=%" PRIu64 "\n",
+		             m_deck_frame_ms, m_deck_freed, m_deck_skipped_heap, m_deck_skipped_kept);
 		m_graphics.LogMemoryBudget();
 	}
 	if (m_total_used_memory < m_trigger_gc_memory) {
@@ -2073,6 +2084,18 @@ void TextureCache::RunGarbageCollector() {
 			age       = 80;
 			deletions = 20;
 		}
+		// Deck: under pressure, "unused" means about two seconds of wall time, not 80-160 frames: while
+		// a world streams in frames take seconds, so nothing reached the frame age and memory ran out.
+		// Each pass may also free far more. KYTY_DECK_TEXTURE_GC=0 restores upstream behaviour.
+		static const bool deck_gc = [] {
+			const char* v = std::getenv("KYTY_DECK_TEXTURE_GC");
+			return v == nullptr || v[0] != '0';
+		}();
+		if (deck_gc && pressured) {
+			const auto frames = static_cast<uint64_t>(2000.0 / std::max(m_deck_frame_ms, 1.0)) + 1u;
+			age               = std::clamp<uint64_t>(frames, 2u, age);
+			deletions         = aggressive ? 1024u : 256u;
+		}
 		age = std::min(age, tick);
 		std::vector<ImageId> candidates;
 		// Deleting depth recursively deletes its stencil association, so finish LRU traversal
@@ -2089,13 +2112,16 @@ void TextureCache::RunGarbageCollector() {
 			if (owner->heap_refs.load(std::memory_order_relaxed) != 0u) {
 				// Resident heaps sample it without touching it.
 				TouchImage(*owner);
+				m_deck_skipped_heap++;
 				continue;
 			}
 			if (owner->SafeToDownload() &&
 			    (!pressured || owner->info.HasStencil() || !DownloadImageMemory(id))) {
+				m_deck_skipped_kept++;
 				continue;
 			}
 			--deletions;
+			m_deck_freed++;
 			FreeImage(id);
 			Common::DebugCounters::Add(Common::DebugCounters::Counter::TextureEvictions);
 			if (m_total_used_memory < m_critical_gc_memory && aggressive) {

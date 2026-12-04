@@ -2,6 +2,8 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_TEXTURECACHE_H_
 
 #include "common/abi.h"
+
+#include <chrono>
 #include "common/common.h"
 #include "common/lruCache.h"
 #include "common/slotVector.h"
@@ -282,6 +284,13 @@ private:
 	uint64_t                                          m_pressure_gc_memory = 1536ull * 1024 * 1024;
 	uint64_t m_critical_gc_memory      = 3ull * 1024 * 1024 * 1024;
 	uint64_t m_gc_tick                 = 0;
+	// Deck: wall-clock frame interval seen by the collector, and what its last passes did.
+	std::chrono::steady_clock::time_point m_deck_last_gc {};
+	std::chrono::steady_clock::time_point m_deck_last_report {};
+	double                                m_deck_frame_ms      = 16.0;
+	uint64_t                              m_deck_freed         = 0;
+	uint64_t                              m_deck_skipped_heap  = 0;
+	uint64_t                              m_deck_skipped_kept  = 0;
 	bool     m_readback_linear_images  = false;
 	bool     m_readback_tiled_images   = false;
 	bool     m_readback_storage_images = false;

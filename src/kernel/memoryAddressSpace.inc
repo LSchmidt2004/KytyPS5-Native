@@ -149,6 +149,22 @@ public:
 #endif
 
 	// False when the range lies outside the backing.
+	// Deck diagnostics: KYTY_DECK_LOG_ZERO=1 reports, at each GiB, how many bytes ZeroRange punched and memset.
+	static void DeckZeroLog(uint64_t punched, uint64_t written) {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_DECK_LOG_ZERO");
+			return v != nullptr && v[0] == '1';
+		}();
+		if (!on) return;
+		static std::atomic<uint64_t> total_punched {0}, total_written {0};
+		const auto p = total_punched.fetch_add(punched) + punched;
+		const auto w = total_written.fetch_add(written) + written;
+		if (((p + w) >> 30u) != ((p + w - punched - written) >> 30u)) {
+			std::fprintf(stderr, "deck zero: punched %llu MiB, memset %llu MiB\n",
+			             static_cast<unsigned long long>(p >> 20u), static_cast<unsigned long long>(w >> 20u));
+		}
+	}
+
 	bool ZeroRange(uint64_t backing_offset, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_gem != nullptr && !m_gem->EnsureRange(backing_offset, size)) {
@@ -176,6 +192,7 @@ public:
 			                              static_cast<off_t>(first), static_cast<off_t>(last - first)) == 0) {
 				std::memset(m_backing_base + backing_offset, 0, first - backing_offset);
 				std::memset(m_backing_base + last, 0, backing_offset + size - last);
+				DeckZeroLog(last - first, size - (last - first));
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 				g_test_backing_bytes_zeroed += size;
 #endif
@@ -184,6 +201,7 @@ public:
 		}
 #endif
 		std::memset(m_backing_base + backing_offset, 0, size);
+		DeckZeroLog(0, size);
 #if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
 		g_test_backing_bytes_zeroed += size;
 #endif

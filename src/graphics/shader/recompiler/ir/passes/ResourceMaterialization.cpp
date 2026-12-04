@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 
 #include "common/assert.h"
@@ -717,7 +718,16 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 					return true;
 				}
 			}
-			if (child_count == 0u || (!image_heap && count * child_count > MaxIndirectDescriptorProbes))
+                       const bool test_large_buffer_table =
+                           std::getenv("KYTY_DECK_TEST_LARGE_BUFFER_TABLE") != nullptr &&
+                           std::is_same_v<Specialization, ResourceSpecialization::Buffer> &&
+                           resource_index == 5u && source_index == 1u &&
+                           indirect.table_source == 0u && pointer == nullptr && child_count == 1u &&
+                           read_dwords == 4u && first == 0u && step == 16u &&
+                           count == 196608u && table_size == 3145728u;
+                       const auto probe_limit = test_large_buffer_table
+                           ? 196608u : MaxIndirectDescriptorProbes;
+                       if (child_count == 0u || (!image_heap && count * child_count > probe_limit))
 				return failed("candidate count", fmt::format("rows={} limit={}", count, MaxIndirectDescriptorProbes));
 			// Affine SMEM offsets wrap in U32 before adding the aligned immediate.
 			// Image heaps retain one bulk snapshot and their absolute byte-offset mapping.

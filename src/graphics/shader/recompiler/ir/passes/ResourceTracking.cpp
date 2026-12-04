@@ -3274,9 +3274,17 @@ private:
 		uint32_t table_offset = 0;
 		uint32_t table_stride = 0;
 		uint32_t table_immediate = 0;
-		if (!MatchDescriptorReads(handle, descriptor, plan, key, table_offset,
-		                          table_stride, table_immediate) ||
-		    !MakeRuntimeTableSource(*plan.reads[0], table_source)) return false;
+               const bool trace = sampler && m_program.shader_hash == 0x112b05da1d311ec0ULL;
+               const bool reads_ok = MatchDescriptorReads(handle, descriptor, plan, key, table_offset,
+                                                         table_stride, table_immediate);
+               const bool source_ok = reads_ok && MakeRuntimeTableSource(*plan.reads[0], table_source);
+               if (trace)
+                       fmt::print(stderr,
+                                  "Kyty table trace: handle={} reads={} source={} stride={} offset={} words={} indexed={}\n",
+                                  static_cast<const void*>(&handle), reads_ok, source_ok, table_stride,
+                                  table_offset, table_source.dword_count,
+                                  plan.table_indexed);
+               if (!source_ok) return false;
 		DescriptorSource material_source;
 		DescriptorSource::IndirectDescriptor indirect;
 		indirect.table_offset = table_offset;
@@ -3387,6 +3395,25 @@ private:
 		} else {
 			// Keep the GPU selector and descriptor reads, and preserve the proven scalar
 			// offset domain within the bounded image table.
+                       if (trace) {
+                               const auto dump = [&](auto&& self, Value value, unsigned depth) -> void {
+                                       value = value.Resolve();
+                                       const auto* inst = value.TryInstruction();
+                                       if (value.IsImmediate() && value.GetType() == Type::U32) {
+                                               fmt::print(stderr, "Kyty selector: depth={} literal={:#x}\n", depth, value.U32());
+                                       } else if (inst != nullptr) {
+                                               fmt::print(stderr, "Kyty selector: depth={} opcode={}\n",
+                                                          depth, ValueOpcodeName(inst->GetOpcode()));
+                                               if (depth < 5) {
+                                                       for (size_t i = 0; i < inst->NumArgs() && i < 4; ++i)
+                                                               self(self, inst->Arg(i), depth + 1);
+                                               }
+                                       }
+                               };
+                               fmt::print(stderr, "Kyty selector rejected: handle={}\n",
+                                          static_cast<const void*>(&handle));
+                               dump(dump, key, 0);
+                       }
 			if (sampler || plan.split_offsets) return false;
 			bool shared_selector = false;
 			if (!plan.table_indexed) {
@@ -4028,7 +4055,13 @@ private:
 					DescriptorSource descriptor;
 					MakeSource(*handle, width, sampler, false, base, descriptor, flags.pc);
 					uint32_t bad_dword = 0;
-					if (ValidateSource(descriptor, bad_dword)) return;
+                                       const bool valid_source = ValidateSource(descriptor, bad_dword);
+                                       const bool trace_sampler = sampler &&
+                                           m_program.shader_hash == 0x112b05da1d311ec0ULL && flags.pc == 0x41cu;
+                                       if (trace_sampler)
+                                               fmt::print(stderr, "Kyty 0x41c planner: handle={} direct={} bad_dword={}\n",
+                                                          static_cast<const void*>(handle), valid_source, bad_dword);
+                                       if (valid_source) return;
 					IndirectDescriptorPlan plan;
 					plan.read_dwords = width;
 					if (!sampler && width == 8u && memory.image_r128) {
@@ -4052,11 +4085,18 @@ private:
 							    !EquivalentValue(m_program, previous.key, plan.key))
 								Fail(flags.pc, "shared descriptor read has incompatible keys");
 						}
+                                               if (trace_sampler)
+                                                       fmt::print(stderr, "Kyty 0x41c planner: indirect accepted\n");
 						m_indirect_descriptors.push_back(std::move(plan));
+                                       } else if (trace_sampler) {
+                                               fmt::print(stderr, "Kyty 0x41c planner: indirect rejected\n");
 					}
 				};
+                               const bool test_adjusted_sampler =
+                                   std::getenv("KYTY_DECK_TEST_ADJUSTED_SAMPLERS") != nullptr;
 				if (inst.GetOpcode() == ValueOpcode::ImageSampleRaw &&
-				    (memory.image_sample_flags & Decoder::ImageSampleFlagAdjust) == 0u) {
+                                   ((memory.image_sample_flags & Decoder::ImageSampleFlagAdjust) == 0u ||
+                                    test_adjusted_sampler)) {
 					plan_handle(inst.Arg(1), 4u, memory.sampler * 4u, true);
 				}
 				plan_handle(inst.Arg(0), IndirectBufferAccess(inst) ? 4u : 8u,
@@ -4081,6 +4121,23 @@ private:
 			                [](Value word) { return word.Resolve().GetType() == Type::U32; })) {
 				return false;
 			}
+                       if (m_program.shader_hash == 0x4937508ca7e6a749ULL &&
+                           pc == 0x318u && expected == ValueOpcode::GetSamplerResource) {
+                               const auto dump = [&](auto&& self, Value value, unsigned depth) -> void {
+                                       value = value.Resolve();
+                                       const auto* producer = value.TryInstruction();
+                                       fmt::print(stderr,
+                                                  "Kyty sampler trace: depth={} type={} opcode={} runtime={}\\n",
+                                                  depth, static_cast<unsigned>(value.GetType()),
+                                                  producer ? ValueOpcodeName(producer->GetOpcode()) : "<no instruction>",
+                                                  value.GetType() == Type::U32 && ValidateRuntimeValue(m_program, value));
+                                       if (producer != nullptr && depth < 3) {
+                                               for (size_t i = 0; i < producer->NumArgs() && i < 8; ++i)
+                                                       self(self, producer->Arg(i), depth + 1);
+                                       }
+                               };
+                               dump(dump, descriptor.dwords[bad_dword], 0);
+                       }
 			Fail(pc, fmt::format("{} dword {} is not a valid runtime value",
 			                     ValueOpcodeName(expected), bad_dword));
 		}
@@ -4403,6 +4460,11 @@ private:
 			if (selected_sampler != nullptr) {
 				sampler_source = selected_sampler->source;
 			} else {
+                               if (m_program.shader_hash == 0x112b05da1d311ec0ULL &&
+                                   flags.pc == 0x41cu)
+                                       fmt::print(stderr, "Kyty sampler path: op={} adjust={} flags={:#x}\n",
+                                                  ValueOpcodeName(op), sample_adjust,
+                                                  static_cast<unsigned>(memory.image_sample_flags));
 				GetHandle(inst.Arg(1), ValueOpcode::GetSamplerResource, 4, flags.pc,
 				          memory.sampler * 4u, sampler_handle, sampler_source, true, sample_adjust);
 			}
